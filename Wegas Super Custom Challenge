@@ -1,1 +1,361 @@
+--[[
+	Wega's Super Custom Challenge - God Mode menu
+	Pac-Man style: collect Ludwigs while Wega and the other freaks chase you.
 
+	How god mode works in this game:
+		ReplicatedStorage.Modules.Damage.TakeDamage runs on the client and does NOT
+		apply damage locally - it calls events.ServerDamage:FireServer(character,
+		amount, source). The server applies it. The same module bails out early when
+		the character has a ForceField child, so a client-side ForceField makes the
+		server's TakeDamage return false before any damage is dealt.
+		On top of that we pin MaxHealth/Health so nothing local can drop us to 0.
+
+	Menu: Rayfield Gen2
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Player = Players.LocalPlayer
+
+local Config = {
+	GodMode = false,
+	AutoHeal = false,
+	ForceFieldOnly = false,
+}
+
+local function getCharacter(): Instance?
+	return Player.Character
+end
+
+local function getHumanoid(): (Humanoid?, Instance?)
+	local character = getCharacter()
+	if not character then
+		return nil, nil
+	end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	return humanoid, character
+end
+
+local function getIntValue(parent: Instance?, name: string): number
+	if not parent then
+		return 0
+	end
+	local value = parent:FindFirstChild(name)
+	if value and value:IsA("IntValue") then
+		return value.Value
+	end
+	return 0
+end
+
+local function getTotalLudwigs(): number
+	return getIntValue(ReplicatedStorage, "TotalLudwig")
+end
+
+local function ludwigsCollected(): number
+	return math.max(getTotalLudwigs() - getIntValue(workspace:FindFirstChild("Map"), "LudwigCount"), 0)
+end
+
+local function getFreaks(): { Instance }
+	local folder = workspace:FindFirstChild("SpawnedFreaks")
+	if not folder then
+		return {}
+	end
+	return folder:GetChildren()
+end
+
+local function closestFreak(): (number?, string?)
+	local _, character = getHumanoid()
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return nil, nil
+	end
+	local bestDistance, bestName
+	for _, freak in ipairs(getFreaks()) do
+		local hitbox = freak:FindFirstChild("hitbox") or freak:FindFirstChildWhichIsA("BasePart")
+		if hitbox and hitbox:IsA("BasePart") then
+			local distance = (hitbox.Position - root.Position).Magnitude
+			if not bestDistance or distance < bestDistance then
+				bestDistance = distance
+				bestName = freak.Name
+			end
+		end
+	end
+	return bestDistance, bestName
+end
+
+local function heal()
+	local humanoid = getHumanoid()
+	if not humanoid then
+		return
+	end
+	if humanoid.MaxHealth < 1e6 then
+		pcall(function()
+			humanoid.MaxHealth = 1e6
+		end)
+	end
+	if humanoid.Health < humanoid.MaxHealth then
+		pcall(function()
+			humanoid.Health = humanoid.MaxHealth
+		end)
+	end
+end
+
+local function hasForceField(): boolean
+	local character = getCharacter()
+	return character ~= nil and character:FindFirstChildOfClass("ForceField") ~= nil
+end
+
+local BASE_MAX_HEALTH = 100
+
+local function resetHealth()
+	local humanoid = getHumanoid()
+	if not humanoid then
+		return
+	end
+	pcall(function()
+		humanoid.MaxHealth = BASE_MAX_HEALTH
+		humanoid.Health = BASE_MAX_HEALTH
+	end)
+end
+
+local function addForceField()
+	local _, character = getHumanoid()
+	if not character or hasForceField() then
+		return
+	end
+	local forceField = Instance.new("ForceField")
+	forceField.Name = "godmodeFF"
+	forceField.Parent = character
+end
+
+local function clearForceField()
+	local character = getCharacter()
+	if not character then
+		return
+	end
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("ForceField") then
+			child:Destroy()
+		end
+	end
+end
+
+local function applyGodMode()
+	if Config.GodMode or Config.ForceFieldOnly then
+		addForceField()
+	end
+	if Config.GodMode then
+		heal()
+	end
+end
+
+local function currentLap(): number
+	return getIntValue(ReplicatedStorage, "CurrentLap")
+end
+
+local function challengeName(): string
+	local challenge = ReplicatedStorage:FindFirstChild("Challenge")
+	if challenge and challenge:IsA("StringValue") then
+		return challenge.Value
+	end
+	return "unknown"
+end
+
+local WINDOW_NAME = "Wega Custom Challenge"
+
+local function killStaleWindows()
+	-- Only walk the direct children of CoreGui and gethui(). A full GetDescendants
+	-- over CoreGui iterates every GUI in the game and can wedge the client's VM.
+	-- Rayfield parents its window inside CoreGui.RobloxGui, so never destroy that
+	-- layer itself - only the window frame inside it.
+	local roots = { game:GetService("CoreGui"), gethui() }
+	for _, root in ipairs(roots) do
+		for _, layer in ipairs(root:GetChildren()) do
+			if layer:IsA("LayerCollector") then
+				local staleWindow = layer:FindFirstChild(WINDOW_NAME)
+				if staleWindow then
+					if layer.Name == "RobloxGui" then
+						staleWindow:Destroy()
+					else
+						layer:Destroy()
+					end
+				end
+			end
+		end
+	end
+	clearForceField()
+	resetHealth()
+end
+
+killStaleWindows()
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+
+local total = math.max(getTotalLudwigs(), 1)
+
+local window = Rayfield:CreateWindow({
+	name = WINDOW_NAME,
+	subtitle = "God Mode / Pac-Man menu",
+	sidebarLayout = true,
+	configuration = {
+		enabled = true,
+		fileName = "WegaCustomChallenge",
+		fileWriteInterval = 3,
+		readme = "God mode and lap info for Wega's Super Custom Challenge.",
+	},
+})
+
+local tab = window:CreateTab({ name = "Main", icon = 93364949241311 })
+
+tab:CreateToggle({
+	name = "God Mode",
+	flag = "GodMode",
+	value = false,
+	description = "Drops a ForceField on your character, which makes the game's Damage module return false before it fires ServerDamage, and pins MaxHealth/Health so nothing local can drop you to 0.",
+	callback = function(value: boolean)
+		Config.GodMode = value
+		if value then
+			applyGodMode()
+		else
+			clearForceField()
+			if not Config.AutoHeal then
+				resetHealth()
+			end
+		end
+	end,
+})
+
+tab:CreateButton({
+	name = "Heal to Full",
+	description = "Restores health once, without turning God Mode on.",
+	callback = function()
+		heal()
+	end,
+})
+
+tab:CreateToggle({
+	name = "Auto Heal",
+	flag = "AutoHeal",
+	value = false,
+	description = "Keeps health topped up every frame. Stacks with God Mode if you want the belt-and-braces version.",
+	callback = function(value: boolean)
+		Config.AutoHeal = value
+	end,
+})
+
+tab:CreateToggle({
+	name = "ForceField Only",
+	flag = "ForceFieldOnly",
+	value = false,
+	description = "Adds the game-checked ForceField without touching MaxHealth. Re-added after every respawn.",
+	callback = function(value: boolean)
+		Config.ForceFieldOnly = value
+		if value then
+			addForceField()
+		else
+			clearForceField()
+		end
+	end,
+})
+
+tab:CreateDivider({ text = "Run" })
+
+local lapStat = tab:CreateStat({ name = "Current Lap", value = currentLap() })
+
+local ludwigStat = tab:CreateStat({ name = "Ludwigs Collected", value = ludwigsCollected() })
+
+local progress = tab:CreateProgress({
+	name = "Lap Progress",
+	range = { 0, total },
+	value = ludwigsCollected(),
+	steps = math.max(math.floor(total / 5), 2),
+})
+
+local healthStat = tab:CreateStat({ name = "Health", value = 0, suffix = " hp" })
+
+local freakStat = tab:CreateStat({ name = "Freaks Alive", value = #getFreaks() })
+
+local distStat = tab:CreateStat({ name = "Closest Freak", value = 0, suffix = " studs" })
+
+local infoTab = window:CreateTab({ name = "Info", icon = 93364949241311 })
+
+infoTab:CreateText({
+	title = "Challenge",
+	text = challengeName(),
+	desc = "Read from ReplicatedStorage.Challenge",
+})
+
+infoTab:CreateText({
+	title = "How this works",
+	text = "Damage.TakeDamage on the client only fires events.ServerDamage; the server applies the damage. The same function returns false when the character has a ForceField child, so God Mode leans on that check plus a health pin.",
+	desc = "ReplicatedStorage.Modules.Damage",
+})
+
+infoTab:CreateButton({
+	name = "Print Game State",
+	description = "Logs lap, Ludwig counts, freaks, health and nearest freak to the console.",
+	callback = function()
+		local humanoid = getHumanoid()
+		local distance, name = closestFreak()
+		print(string.format(
+			"[Wega] lap=%d ludwigs=%d/%d freaks=%d hp=%s nearest=%s",
+			currentLap(),
+			ludwigsCollected(),
+			getTotalLudwigs(),
+			#getFreaks(),
+			tostring(humanoid and math.floor(humanoid.Health) or "n/a"),
+			name and string.format("%s (%.0f studs)", name, distance) or "none"
+		))
+	end,
+})
+
+local function refreshInfo()
+	lapStat:Set(currentLap())
+	ludwigStat:Set(ludwigsCollected())
+	progress:Set(ludwigsCollected())
+
+	local humanoid = getHumanoid()
+	healthStat:Set(humanoid and math.floor(humanoid.Health) or 0)
+
+	distStat:Set(select(1, closestFreak()) or 0)
+	freakStat:Set(#getFreaks())
+end
+
+local respawnConnection = Player.CharacterAdded:Connect(function()
+	task.wait(0.5)
+	applyGodMode()
+	refreshInfo()
+end)
+
+local refreshAccumulator = 0
+local REFRESH_INTERVAL = 0.2
+
+local heartbeatConnection = RunService.Heartbeat:Connect(function(dt)
+	if Config.GodMode then
+		applyGodMode()
+	end
+	if Config.AutoHeal then
+		heal()
+	end
+
+	refreshAccumulator += dt
+	if refreshAccumulator >= REFRESH_INTERVAL then
+		refreshAccumulator = 0
+		refreshInfo()
+	end
+end)
+
+applyGodMode()
+refreshInfo()
+
+--!nocheck STATE
+local state = rawget(_G, "STATE")
+if type(state) == "table" and type(state.onCleanup) == "function" then
+	state.onCleanup(function()
+		respawnConnection:Disconnect()
+		heartbeatConnection:Disconnect()
+		clearForceField()
+	end)
+end
